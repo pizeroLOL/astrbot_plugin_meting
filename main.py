@@ -7,20 +7,26 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable
-from typing import Any, TypeVar
+from typing import Annotated, Any, Literal
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import aiohttp
-from packaging.version import parse as parse_version
-
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import Json, Record
 from astrbot.api.star import Context, Star, register
 from astrbot.core.config.default import VERSION
 from astrbot.core.pipeline.respond import stage
+from packaging.version import parse as parse_version
+from pydantic import BaseModel, Field
+from pydantic_core import Url
 
-SOURCE_DISPLAY = {
+MediaType = Literal["mp3", "wav", "ogg", "flac", "mp4"]
+MediaSuffix = Literal[".mp3", ".wav", ".ogg", ".flac", ".m4a"]
+SourceCode = Literal["tencent", "netease", "kugou", "kuwo"]
+SourceDisplayText = Literal["QQ音乐", "网易云音乐", "酷狗音乐", "酷我音乐"]
+
+SOURCE_DISPLAY: dict[SourceCode, SourceDisplayText] = {
     "tencent": "QQ音乐",
     "netease": "网易云音乐",
     "kugou": "酷狗音乐",
@@ -100,7 +106,9 @@ class SessionData:
         self._timestamp = time.time()
 
 
-def _detect_audio_format(data: bytes) -> str | None:
+def _detect_audio_format(
+    data: bytes,
+) -> MediaType | None:
     """根据文件头检测音频格式
 
     Args:
@@ -133,19 +141,9 @@ def _detect_audio_format(data: bytes) -> str | None:
     return None
 
 
-def _check_audio_magic(data: bytes) -> bool:
-    """检查文件头是否为有效的音频格式
-
-    Args:
-        data: 文件开头字节
-
-    Returns:
-        bool: 是否为有效的音频文件头
-    """
-    return _detect_audio_format(data) is not None
-
-
-def _get_extension_from_format(audio_format: str | None) -> str:
+def _get_extension_from_format(
+    audio_format: str | None,
+) -> MediaSuffix:
     """根据音频格式获取文件扩展名
 
     Args:
@@ -154,7 +152,7 @@ def _get_extension_from_format(audio_format: str | None) -> str:
     Returns:
         str: 文件扩展名
     """
-    mapping = {
+    mapping: dict[MediaType | str, MediaSuffix] = {
         "mp3": ".mp3",
         "wav": ".wav",
         "ogg": ".ogg",
@@ -166,11 +164,28 @@ def _get_extension_from_format(audio_format: str | None) -> str:
     return mapping.get(audio_format, ".mp3")
 
 
-T = TypeVar("T")
+class ApiSettings(BaseModel):
+    api_url: Literal[
+        "https://musictsapi.chuye.us.kg/", "https://metingapi.nanorocky.top/", "custom"
+    ] = "https://musictsapi.chuye.us.kg/"
+    
+    pass
+
+
+class Settings(BaseModel):
+    api_sign_url: Url = Url("https://oiapi.net/api/QQMusicJSONArk/")
+    use_music_card: bool = False
+    default_source: SourceCode = "netease"
+    search_result_count: Annotated[int, Field(ge=5, le=30)] = 10
+    segment_duration: Annotated[int, Field(ge=30, le=300)] = 120
+    send_interval: Annotated[float | int, Field(ge=0, le=10)] = 1.0
+    max_file_size: Annotated[int, Field(ge=10, le=200)] = 50
+
+    pass
 
 
 @register("astrbot_plugin_meting", "chuyegzs", "基于 MetingAPI 的点歌插件", "1.0.4")
-class MetingPlugin(Star):
+class MetingPlugin[T](Star):
     """MetingAPI 点歌插件
 
     支持多音源搜索和播放，自动分段发送长歌曲
